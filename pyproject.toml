@@ -29,7 +29,7 @@ include = ["root_measurer"]
 namespaces = false
 
 [tool.setuptools.package-data]
-root_measurer = ["src/*.py", "src/*.html", "src/*.js", "scripts/*.py", "configs/*.json", "configs/*.txt"]
+root_measurer = ["src/*.py", "src/*.html", "src/*.js", "src/*.css", "scripts/*.py", "configs/*.json", "configs/*.txt"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

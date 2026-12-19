@@ -85,16 +85,43 @@ def serve_workspace(experiment,port=0,open_browser=False,input_paths=()):
         return entities[key]
     for path in input_paths:register_entity(path)
     def deliveries():
+        from datetime import datetime
+        from root_model_delivery_downloads import connected_validation_for
         found={}
         if base.is_dir():
             for path in sorted(base.glob('run*/*_delivery.json'),key=lambda p:p.stat().st_mtime,reverse=True):
-                key=hashlib.sha256(path.relative_to(experiment).as_posix().encode()).hexdigest()[:16]
+                rel=path.relative_to(experiment).as_posix()
+                key=hashlib.sha256(rel.encode()).hexdigest()[:16]
                 try:
                     data=json.loads(path.read_text(encoding='utf-8'))
                     if data.get('schema_version')!='root-native-delivery-v001':continue
-                    found[key]=dict(id=key,path=path,label=data['case_label'],
-                                    provenance=data['provenance']['mode'],summary=data['summary'])
-                except (ValueError,KeyError):continue
+                    prefix=path.with_name(path.name[:-len('_delivery.json')])
+                    updated_at=datetime.fromtimestamp(path.stat().st_mtime).astimezone().strftime('%Y-%m-%d %H:%M:%S')
+                    meas_path=(path.parent/data['measurement']['path']).resolve()
+                    item=dict(id=key,path=path,label=data['case_label'],
+                              provenance=data['provenance']['mode'],summary=data['summary'],
+                              run_id=path.parent.name,updated_at=updated_at,relative_path=rel,
+                              measurement_path=str(meas_path),prefix=str(prefix),
+                              complete_length_status=None,precision_status='NOT_SCORED',
+                              runtime_status=None,connected_precision_pass=None,
+                              geometric_endpoints=None)
+                    try:
+                        val=validation_for(prefix)
+                        item['complete_length_status']=val.get('complete_length_status')
+                        item['precision_status']=val.get('precision_status','NOT_SCORED')
+                        item['runtime_status']=val.get('runtime_status')
+                        item['geometric_endpoints']=dict(
+                            estimated=val.get('estimated_geometric_endpoint_count'),
+                            total=val.get('geometric_endpoint_count'))
+                    except (ValueError,OSError,KeyError):pass
+                    try:
+                        connected=connected_validation_for(prefix)
+                        if connected.get('available'):
+                            item['connected_precision_pass']=connected.get('precision_pass')
+                            item['precision_status']='PASSED_FIXED_GEOMETRY_GATES' if connected.get('precision_pass') else 'FAILED_FIXED_GATES'
+                    except (ValueError,OSError,KeyError):pass
+                    found[key]=item
+                except (ValueError,KeyError,OSError):continue
         return found
     def job_state(job):
         process=job['process'];prefix=job['prefix'];progress=prefix.with_name(prefix.name+'_progress.jsonl')
@@ -126,7 +153,7 @@ def serve_workspace(experiment,port=0,open_browser=False,input_paths=()):
             actual=file_reference(p)
             if any(actual[k]!=ref[k] for k in ['sha256','bytes']):raise ValueError('RESULT_REFERENCE_CHANGED')
             return p
-        routes={'':(prefix.with_name(prefix.name+'_viewer.html'),'text/html; charset=utf-8'),
+        routes={'':(PROJECT/'src/model_delivery_viewer.html','text/html; charset=utf-8'),
                 'delivery.json':(path,'application/json'),
                 'measurement.json':(bound(data['measurement']),'application/json'),
                 'graph.json':(bound(data['exports']['graph']),'application/json'),
@@ -143,7 +170,11 @@ def serve_workspace(experiment,port=0,open_browser=False,input_paths=()):
                 except ValueError:pass
         summary=folder/'batch_summary.json';process=batch.get('process')
         value=json.loads(summary.read_text(encoding='utf-8')) if summary.exists() else None
-        return dict(id=batch['id'],running=_running(batch),exit_code=process.poll() if process is not None else None,
+        from datetime import datetime
+        ts_path=summary if summary.exists() else (folder/'batch_request.json' if (folder/'batch_request.json').exists() else folder)
+        updated_at=datetime.fromtimestamp(ts_path.stat().st_mtime).astimezone().strftime('%Y-%m-%d %H:%M:%S') if ts_path.exists() else None
+        return dict(id=batch['id'],run_id=folder.name,folder=str(folder),updated_at=updated_at,
+                    running=_running(batch),exit_code=process.poll() if process is not None else None,
                     total=batch['total'],progress=event,summary=value,history=batch.get('history',False),
                     status=value.get('status','COMPLETE') if value else ('RUNNING' if _running(batch) else 'NO_FINAL_SUMMARY'),
                     elapsed_seconds=value.get('elapsed_seconds',0) if value else time.monotonic()-batch['started'])
@@ -172,14 +203,18 @@ def serve_workspace(experiment,port=0,open_browser=False,input_paths=()):
         def do_GET(self):
             path=urlsplit(self.path).path
             if path=='/':return self.send_file(PROJECT/'src/model_delivery_workspace.html','text/html; charset=utf-8',replace_token=True)
+            if path=='/model_delivery_ui.css':return self.send_file(PROJECT/'src/model_delivery_ui.css','text/css; charset=utf-8')
+            if path=='/model_delivery_workspace.js':return self.send_file(PROJECT/'src/model_delivery_workspace.js','text/javascript; charset=utf-8')
             if path=='/model_delivery_viewer.js':return self.send_file(PROJECT/'src/model_delivery_viewer.js','text/javascript; charset=utf-8')
             if path=='/model_delivery_interaction.js':return self.send_file(PROJECT/'src/model_delivery_interaction.js','text/javascript; charset=utf-8')
             if path=='/model_delivery_morphology.js':return self.send_file(PROJECT/'src/model_delivery_morphology.js','text/javascript; charset=utf-8')
             if path=='/model_delivery_phenotyping.js':return self.send_file(PROJECT/'src/model_delivery_phenotyping.js','text/javascript; charset=utf-8')
             if path=='/api/interaction-session':return self.json_response(dict(token=token))
             if path=='/api/state':
+                from root_measurer import __version__
                 records=deliveries()
-                return self.json_response(dict(entities=list(entities.values()),
+                return self.json_response(dict(workspace=str(experiment),version=__version__,
+                    entities=list(entities.values()),
                     jobs=[job_state(j) for j in jobs.values()],
                     batches=[batch_state(b) for b in batches.values()],
                     deliveries=[{k:v for k,v in r.items() if k!='path'} for r in records.values()]))
@@ -191,6 +226,12 @@ def serve_workspace(experiment,port=0,open_browser=False,input_paths=()):
             match=re.fullmatch(r'/result/([a-f0-9]{16})/(.*)',path)
             if match:
                 record=deliveries().get(match[1])
+                if record and match[2]=='meta.json':
+                    return self.json_response(dict(
+                        id=record['id'],run_id=record['run_id'],updated_at=record['updated_at'],
+                        workspace=str(experiment),delivery_path=str(record['path']),
+                        measurement_path=record['measurement_path'],prefix=record['prefix'],
+                        mode='workspace'))
                 if record and match[2]=='phenotyping.json':
                     try:
                         from root_measurer.api import phenotype

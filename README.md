@@ -30,9 +30,17 @@ root-measurer demo --output runs/demo_inputs --case straight
 # 测量。尺度由用户确认；留空时全部使用模型单位。大实体可用 --section-workers N 启用多进程截面查询（结果与单进程严格一致）。
 root-measurer measure runs/demo_inputs/straight --workspace runs/demo_workspace --scale-mm 100 --section-workers 1
 
-# 浏览器工作台；输入/输出目录均由用户指定，安装目录不保存运行结果。
+# 浏览器工作台（支持深/浅色切换、运行编号与状态追踪、分栏 3D 查看器与内嵌 CLI 命令助手）；输入/输出目录均由用户指定，安装目录不保存运行结果。
 root-measurer gui --workspace runs/demo_workspace --input runs/demo_inputs/straight --open-browser
+
+# 巡检工作区历史、查看单次结果摘要、只读打开单结果网页或校验导出 CSV/JSON
+root-measurer list --workspace runs/demo_workspace
+root-measurer inspect runs/demo_workspace/results/model_delivery_local/run001
+root-measurer view runs/demo_workspace/results/model_delivery_local/run001 --open-browser
+root-measurer export runs/demo_workspace/results/model_delivery_local/run001 --kind parameters --output runs/demo_workspace/analysis/straight_params.csv
 ```
+
+完整 14 个子命令的参数表、批量直传路径、多段区间查询及典型工作流见 **[CLI 命令参考手册](docs/cli.md)**。
 
 工作台只监听 `127.0.0.1`，默认由系统分配可用端口。命令会打印实际地址。测量进程禁用自身网络连接，浏览器界面通过本机 HTTP 访问。每次运行新建 `run001`、`run002` 等目录；已有结果不覆盖。
 
@@ -154,7 +162,7 @@ segment = query_length(result.measurement_path, [
 section = query_radius(result.measurement_path, "path00000", 0.5317)
 ```
 
-API/命令行区间与 `arc` 使用**模型单位的路径弧长**；结果根据记录的尺度输出 mm 或模型单位。浏览器输入框使用页面显示单位。命令行亦提供 `length`、`radius` 和独立参考 `score`，可用 `--help` 查看。
+API/命令行区间与 `arc` 使用**模型单位的路径弧长**；结果根据记录的尺度输出 mm 或模型单位。浏览器输入框使用页面显示单位。命令行提供全部 14 个子命令（含 `list`、`inspect`、`view`、`export`、`length`、`radius`、`score` 等），完整用法见 [CLI 命令参考手册](docs/cli.md) 或运行 `root-measurer --help`。
 
 ## 输出和验收
 

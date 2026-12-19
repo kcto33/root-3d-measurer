@@ -188,3 +188,413 @@ def phenotype(measurement, *, options=None, annotation_profile=None):
     activate()
     from root_model_phenotyping import analyze_measurement
     return analyze_measurement(measurement, options=options, annotation_profile=annotation_profile)
+
+
+def resolve_delivery_prefix(target):
+    """Resolve a measurement prefix from a delivery JSON, measurement JSON, prefix or run folder."""
+    path = Path(target).expanduser().resolve()
+    if path.is_dir():
+        deliveries = sorted(path.glob("*_delivery.json"))
+        if len(deliveries) == 1:
+            return deliveries[0].with_name(deliveries[0].name[:-len("_delivery.json")])
+        if len(deliveries) > 1:
+            raise ValueError("MULTIPLE_DELIVERIES_IN_DIRECTORY: specify a *_delivery.json or *_measurement.json file")
+        measurements = sorted(path.glob("*_measurement.json"))
+        if len(measurements) == 1:
+            return measurements[0].with_name(measurements[0].name[:-len("_measurement.json")])
+        if len(measurements) > 1:
+            raise ValueError("MULTIPLE_MEASUREMENTS_IN_DIRECTORY: specify a *_measurement.json file")
+        raise FileNotFoundError(f"No delivery or measurement JSON found in {path}")
+    for suffix in ("_delivery.json", "_measurement.json", "_parameters.json", "_viewer.html", "_graph.json"):
+        if path.name.endswith(suffix):
+            return path.with_name(path.name[:-len(suffix)])
+    for suffix in ("_delivery.json", "_measurement.json"):
+        if path.with_name(path.name + suffix).is_file():
+            return path
+    raise FileNotFoundError(f"Target is not a valid delivery or measurement prefix: {path}")
+
+
+def _iso_mtime(path):
+    from datetime import datetime
+    return datetime.fromtimestamp(Path(path).stat().st_mtime).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def list_workspace(workspace="runs/default"):
+    """List immutable single-model deliveries and batch runs recorded in a workspace."""
+    activate()
+    import hashlib
+    from root_model_delivery_validation import validation_for
+    from root_model_delivery_downloads import connected_validation_for
+
+    root = Path(workspace).expanduser().resolve()
+    marker = root / "ROOT_MEASURER_WORKSPACE.json"
+    if not marker.is_file():
+        raise ValueError(f"ROOT_MEASURER_WORKSPACE_REQUIRED: {root}")
+    base = root / "results/model_delivery_local"
+    deliveries = []
+    if base.is_dir():
+        for path in sorted(base.glob("run*/*_delivery.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if data.get("schema_version") != "root-native-delivery-v001":
+                    continue
+                prefix = path.with_name(path.name[:-len("_delivery.json")])
+                rel = path.relative_to(root).as_posix()
+                run_id = path.parent.name
+                entry = {
+                    "id": hashlib.sha256(rel.encode()).hexdigest()[:16],
+                    "run_id": run_id,
+                    "label": data["case_label"],
+                    "provenance": data["provenance"]["mode"],
+                    "updated_at": _iso_mtime(path),
+                    "delivery_path": str(path),
+                    "measurement_path": str((path.parent / data["measurement"]["path"]).resolve()),
+                    "prefix": str(prefix),
+                    "relative_path": rel,
+                    "paths": data.get("summary", {}).get("paths"),
+                    "automatic_nodes": data.get("summary", {}).get("automatic_nodes"),
+                    "V_radius_out": data.get("summary", {}).get("coverage", {}).get("V_radius_out"),
+                    "complete_length_status": None,
+                    "precision_status": "NOT_SCORED",
+                    "runtime_status": None,
+                    "connected_precision_pass": None,
+                }
+                try:
+                    val = validation_for(prefix)
+                    entry["complete_length_status"] = val.get("complete_length_status")
+                    entry["precision_status"] = val.get("precision_status", "NOT_SCORED")
+                    entry["runtime_status"] = val.get("runtime_status")
+                    entry["geometric_endpoints"] = {
+                        "estimated": val.get("estimated_geometric_endpoint_count"),
+                        "total": val.get("geometric_endpoint_count"),
+                    }
+                except (ValueError, OSError, KeyError):
+                    pass
+                try:
+                    connected = connected_validation_for(prefix)
+                    if connected.get("available"):
+                        entry["connected_precision_pass"] = connected.get("precision_pass")
+                        entry["precision_status"] = (
+                            "PASSED_FIXED_GEOMETRY_GATES" if connected.get("precision_pass") else "FAILED_FIXED_GATES"
+                        )
+                except (ValueError, OSError, KeyError):
+                    pass
+                deliveries.append(entry)
+            except (ValueError, OSError, KeyError):
+                continue
+
+    batches = []
+    if base.is_dir():
+        for folder in sorted(base.glob("run*"), key=lambda p: p.stat().st_mtime, reverse=True):
+            req_path = folder / "batch_request.json"
+            sum_path = folder / "batch_summary.json"
+            if not req_path.is_file() and not sum_path.is_file():
+                continue
+            try:
+                req = json.loads(req_path.read_text(encoding="utf-8")) if req_path.is_file() else {}
+                summary = json.loads(sum_path.read_text(encoding="utf-8")) if sum_path.is_file() else None
+                rel = folder.relative_to(root).as_posix()
+                batches.append({
+                    "id": hashlib.sha256(rel.encode()).hexdigest()[:16],
+                    "run_id": folder.name,
+                    "folder": str(folder),
+                    "updated_at": _iso_mtime(sum_path if sum_path.is_file() else req_path),
+                    "total": (summary or req).get("total"),
+                    "status": summary.get("status", "COMPLETE") if summary else "NO_FINAL_SUMMARY",
+                    "complete_lengths": sum(1 for r in summary.get("measurements", []) if r.get("complete_length")) if summary else None,
+                    "failed_count": summary.get("failed_count", 0) if summary else None,
+                    "cancelled_count": summary.get("cancelled_count", 0) if summary else None,
+                    "partial_count": summary.get("partial_count", 0) if summary else None,
+                    "elapsed_seconds": summary.get("elapsed_seconds") if summary else None,
+                    "has_summary": summary is not None,
+                    "has_parameters_csv": (folder / "batch_parameters.csv").is_file(),
+                })
+            except (ValueError, OSError, KeyError):
+                continue
+
+    return {
+        "workspace": str(root),
+        "deliveries": deliveries,
+        "batches": batches,
+    }
+
+
+def inspect_target(target, *, array_key=None, metadata=None):
+    """Read-only inspection of a workspace, batch, delivery/measurement, native entity, voxel volume or PLY mesh."""
+    activate()
+    from root_voxel_import import is_voxel_volume_path, load_3d_voxel_array, volume_metadata
+    from root_model_delivery_validation import validation_for
+    from root_model_delivery_downloads import connected_validation_for
+
+    path = Path(target).expanduser().resolve()
+    if not path.exists():
+        for suffix in ("_delivery.json", "_measurement.json"):
+            candidate = path.with_name(path.name + suffix)
+            if candidate.is_file():
+                path = candidate
+                break
+    if not path.exists():
+        raise FileNotFoundError(path)
+
+    # 1. Workspace directory
+    if path.is_dir() and (path / "ROOT_MEASURER_WORKSPACE.json").is_file():
+        listing = list_workspace(path)
+        return {
+            "kind": "workspace",
+            "path": str(path),
+            "delivery_count": len(listing["deliveries"]),
+            "batch_count": len(listing["batches"]),
+            "latest_deliveries": listing["deliveries"][:10],
+            "latest_batches": listing["batches"][:10],
+        }
+
+    # 2. Batch folder or batch_summary.json / batch_request.json
+    if path.is_dir() and ((path / "batch_summary.json").is_file() or (path / "batch_request.json").is_file()):
+        sum_path = path / "batch_summary.json"
+        req_path = path / "batch_request.json"
+        summary = json.loads(sum_path.read_text(encoding="utf-8")) if sum_path.is_file() else None
+        req = json.loads(req_path.read_text(encoding="utf-8")) if req_path.is_file() else {}
+        return {
+            "kind": "batch",
+            "path": str(path),
+            "run_id": path.name,
+            "total": (summary or req).get("total"),
+            "status": summary.get("status", "COMPLETE") if summary else "NO_FINAL_SUMMARY",
+            "failed_count": summary.get("failed_count") if summary else None,
+            "cancelled_count": summary.get("cancelled_count") if summary else None,
+            "partial_count": summary.get("partial_count") if summary else None,
+            "elapsed_seconds": summary.get("elapsed_seconds") if summary else None,
+            "files": {
+                "summary_json": str(sum_path) if sum_path.is_file() else None,
+                "summary_csv": str(path / "batch_summary.csv") if (path / "batch_summary.csv").is_file() else None,
+                "parameters_csv": str(path / "batch_parameters.csv") if (path / "batch_parameters.csv").is_file() else None,
+                "progress_jsonl": str(path / "batch_progress.jsonl") if (path / "batch_progress.jsonl").is_file() else None,
+            },
+            "measurements": [
+                {
+                    "sample_id": row.get("sample_id"),
+                    "run_status": row.get("run_status"),
+                    "status": row.get("status"),
+                    "unit": row.get("unit"),
+                    "complete_length": row.get("complete_length"),
+                    "model_length": row.get("model_length"),
+                    "extracted_axis_length": row.get("extracted_axis_length"),
+                    "volume": row.get("volume"),
+                    "radius_valid_arc_fraction": row.get("radius_valid_arc_fraction"),
+                    "error": row.get("error"),
+                }
+                for row in (summary.get("measurements", []) if summary else [])
+            ],
+        }
+    if path.is_file() and path.name in ("batch_summary.json", "batch_request.json"):
+        return inspect_target(path.parent)
+
+    # 3. Native entity folder or entity_prediction.json
+    entity_json = path / "entity_prediction.json" if path.is_dir() else path
+    if entity_json.is_file() and entity_json.suffix.lower() == ".json":
+        try:
+            peek = json.loads(entity_json.read_text(encoding="utf-8-sig"))
+        except ValueError:
+            peek = None
+        if isinstance(peek, dict) and peek.get("fields") and "all_source_negative_cells_accounted" in peek:
+            return {
+                "kind": "native_entity",
+                "path": str(entity_json),
+                "root": peek.get("root", entity_json.parent.name),
+                "occupied_cells": peek.get("all_source_negative_cells_accounted"),
+                "duplicate_occupied_cells": peek.get("duplicate_occupied_cells"),
+                "pitch": peek.get("storage", {}).get("pitch"),
+                "field_count": len(peek.get("fields", [])),
+                "calibration": peek.get("calibration"),
+                "volume_import": peek.get("volume_import"),
+            }
+
+    # 4. Delivery / measurement JSON or run directory
+    if (
+        (path.is_dir() and (any(path.glob("*_delivery.json")) or any(path.glob("*_measurement.json"))))
+        or (path.is_file() and any(path.name.endswith(s) for s in ("_delivery.json", "_measurement.json", "_parameters.json")))
+    ):
+        prefix = resolve_delivery_prefix(path)
+        meas_path = prefix.with_name(prefix.name + "_measurement.json")
+        deliv_path = prefix.with_name(prefix.name + "_delivery.json")
+        param_path = prefix.with_name(prefix.name + "_parameters.json")
+        report = json.loads(meas_path.read_text(encoding="utf-8")) if meas_path.is_file() else {}
+        delivery = json.loads(deliv_path.read_text(encoding="utf-8")) if deliv_path.is_file() else {}
+        params = json.loads(param_path.read_text(encoding="utf-8")) if param_path.is_file() else None
+        val = None
+        connected = None
+        if meas_path.is_file():
+            try:
+                val = validation_for(prefix)
+            except (ValueError, OSError, KeyError) as exc:
+                val = {"error": str(exc)}
+        if deliv_path.is_file():
+            try:
+                connected = connected_validation_for(prefix)
+            except (ValueError, OSError, KeyError) as exc:
+                connected = {"available": False, "error": str(exc)}
+        metrics = {}
+        if params and isinstance(params.get("metrics"), list):
+            for m in params["metrics"]:
+                metrics[m["parameter"]] = {
+                    "label": m.get("label"),
+                    "value": m.get("value"),
+                    "unit": m.get("unit"),
+                    "status": m.get("status"),
+                    "covered_arc_fraction": m.get("covered_arc_fraction"),
+                }
+        failures = report.get("failures") or []
+        failure_codes = {}
+        for f in failures:
+            code = f.get("code", "UNKNOWN")
+            failure_codes[code] = failure_codes.get(code, 0) + 1
+        return {
+            "kind": "measurement",
+            "path": str(meas_path if meas_path.is_file() else deliv_path),
+            "prefix": str(prefix),
+            "run_id": prefix.parent.name,
+            "case_label": delivery.get("case_label") or report.get("case_label"),
+            "status": report.get("status"),
+            "provenance": (report.get("provenance") or delivery.get("provenance") or {}).get("mode"),
+            "scale_mm_per_model_unit": report.get("scale_mm_per_model_unit"),
+            "coordinate_units": report.get("coordinate_units"),
+            "unit": params.get("unit") if params else ("mm" if report.get("scale_mm_per_model_unit") else report.get("coordinate_units")),
+            "summary": delivery.get("summary"),
+            "complete_model_length_available": params.get("complete_model_length_available") if params else None,
+            "metrics": metrics,
+            "validation": val,
+            "connected_section_validation": connected,
+            "failure_count": len(failures),
+            "failure_codes": failure_codes,
+            "files": {
+                "measurement": str(meas_path) if meas_path.is_file() else None,
+                "delivery": str(deliv_path) if deliv_path.is_file() else None,
+                "parameters_json": str(param_path) if param_path.is_file() else None,
+                "parameters_csv": str(prefix.with_name(prefix.name + "_parameters.csv")) if prefix.with_name(prefix.name + "_parameters.csv").is_file() else None,
+                "paths_csv": str(prefix.with_name(prefix.name + "_paths.csv")) if prefix.with_name(prefix.name + "_paths.csv").is_file() else None,
+                "samples_csv": str(prefix.with_name(prefix.name + "_samples.csv")) if prefix.with_name(prefix.name + "_samples.csv").is_file() else None,
+                "graph_json": str(prefix.with_name(prefix.name + "_graph.json")) if prefix.with_name(prefix.name + "_graph.json").is_file() else None,
+            },
+        }
+
+    # 5. 3D Voxel volume (.npy / .npz / .tif / .tiff)
+    if path.is_file() and is_voxel_volume_path(path):
+        import numpy as np
+        meta = volume_metadata(path, metadata)
+        npz_keys = None
+        if path.suffix.lower() == ".npz":
+            with np.load(path, allow_pickle=False) as archive:
+                npz_keys = [
+                    {"key": k, "shape": list(archive[k].shape), "dtype": str(archive[k].dtype)}
+                    for k in archive.files
+                ]
+        arr_info = {}
+        try:
+            arr, used_key = load_3d_voxel_array(path, array_key=array_key)
+            arr_info = {
+                "array_key": used_key,
+                "shape": list(arr.shape),
+                "dtype": str(arr.dtype),
+                "elements": int(arr.size),
+            }
+            if arr.size <= 20_000_000:
+                arr_info["nonzero_count"] = int(np.count_nonzero(arr))
+                if np.issubdtype(arr.dtype, np.integer) or arr.dtype == np.bool_:
+                    uniq = np.unique(arr)
+                    arr_info["unique_labels"] = [int(v) for v in uniq[:32]]
+                    arr_info["unique_label_count"] = int(len(uniq))
+                else:
+                    arr_info["min"] = float(np.nanmin(arr)) if arr.size else None
+                    arr_info["max"] = float(np.nanmax(arr)) if arr.size else None
+        except ValueError as exc:
+            arr_info["array_error"] = str(exc)
+        spacing = meta.get("spacing")
+        anisotropic = None
+        if isinstance(spacing, (list, tuple)) and len(spacing) == 3:
+            anisotropic = not bool(np.allclose(spacing, spacing[0], rtol=1e-12, atol=0))
+        return {
+            "kind": "voxel_volume",
+            "path": str(path),
+            "bytes": path.stat().st_size,
+            "metadata": meta,
+            "anisotropic_spacing": anisotropic,
+            "npz_keys": npz_keys,
+            **arr_info,
+        }
+
+    # 6. Triangle mesh (.ply)
+    if path.is_file() and path.suffix.lower() == ".ply":
+        fmt = None
+        elements = {}
+        with path.open("rb") as stream:
+            first = stream.readline().strip()
+            if first != b"ply":
+                raise ValueError("PLY_REQUIRED")
+            for _ in range(256):
+                line = stream.readline()
+                if not line:
+                    break
+                text = line.decode("ascii", errors="replace").strip()
+                if text.startswith("format "):
+                    fmt = text.split(None, 1)[1]
+                elif text.startswith("element "):
+                    parts = text.split()
+                    if len(parts) >= 3 and parts[2].isdigit():
+                        elements[parts[1]] = int(parts[2])
+                elif text == "end_header":
+                    break
+        return {
+            "kind": "triangle_ply",
+            "path": str(path),
+            "bytes": path.stat().st_size,
+            "format": fmt,
+            "elements": elements,
+        }
+
+    raise ValueError(f"UNRECOGNIZED_INSPECT_TARGET: {path}")
+
+
+def export_delivery(target, kind, output, *, vertical_axis="z", down_sign=-1):
+    """Export a SHA-verified CSV or JSON view of a measurement without overwriting existing files."""
+    activate()
+    from root_model_delivery_downloads import export_download, parameter_download
+    from root_model_delivery_exports import file_reference
+    from root_model_morphology import morphology_csv
+
+    allowed = (
+        "paths", "samples", "graph", "parameters", "parameters_json",
+        "morphology", "morphology_json", "depth_profile",
+    )
+    if kind not in allowed:
+        raise ValueError("UNKNOWN_EXPORT_KIND: choose from " + ", ".join(allowed))
+    prefix = resolve_delivery_prefix(target)
+    out_path = Path(output).expanduser().resolve()
+    if out_path.exists():
+        raise ValueError(f"EXPORT_OUTPUT_EXISTS: {out_path}")
+
+    if kind in ("paths", "samples", "graph"):
+        raw, mime, _ = export_download(prefix, kind)
+    elif kind in ("parameters", "parameters_json"):
+        raw, mime, _ = parameter_download(prefix, "csv" if kind == "parameters" else "json")
+    else:
+        measured = prefix.with_name(prefix.name + "_measurement.json")
+        value = morphology(measured, vertical_axis=vertical_axis, down_sign=down_sign)
+        if kind == "morphology_json":
+            raw = (json.dumps(value, ensure_ascii=False, allow_nan=False, indent=2) + "\n").encode("utf-8")
+            mime = "application/json"
+        else:
+            raw = morphology_csv(value, profile=(kind == "depth_profile"))
+            mime = "text/csv; charset=utf-8"
+
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    with out_path.open("xb") as stream:
+        stream.write(raw)
+    ref = file_reference(out_path)
+    return {
+        "kind": kind,
+        "output": str(out_path),
+        "bytes": ref["bytes"],
+        "sha256": ref["sha256"],
+        "mime": mime,
+        "source_prefix": str(prefix),
+    }

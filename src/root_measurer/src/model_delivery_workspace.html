@@ -1,43 +1,389 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>根系实体测量工作台</title>
-<style>*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:#101820;color:#e7eff3;font:14px system-ui}header,main{padding:20px}h1{font-size:23px;margin:0 0 8px}.muted,small{color:#acbfcc}.controls{display:flex;gap:12px;flex-wrap:wrap;align-items:end}.card{padding:15px;margin-bottom:14px;background:#182630;border:1px solid #37505f;border-radius:8px}label{display:block;margin-bottom:5px}select,input,button,a{font:inherit;background:#234252;color:#f2f7fa;border:1px solid #638094;border-radius:5px;padding:8px}input{width:160px}button,a{cursor:pointer}a{text-decoration:none;display:inline-block;margin:5px}#message{white-space:pre-wrap}iframe{width:100%;height:85vh;border:1px solid #37505f;border-radius:8px}.job{margin:8px 0}#results{display:flex;flex-wrap:wrap}.bad{color:#ffb7ad}</style>
-<header><h1>根系实体测量工作台</h1><small>直接读取已有实体结果。所有计算与查看均在本机；原实体保持不变。</small></header><main>
-<div class="card controls"><div><label for="vertical_axis">形态指标竖直轴</label><select id="vertical_axis"><option value="z">Z 轴</option><option value="y">Y 轴</option><option value="x">X 轴</option></select></div><div><label for="down_sign">向下方向</label><select id="down_sign"><option value="-1">负方向向下</option><option value="1">正方向向下</option></select></div><div><label for="section_workers">截面并发进程数</label><input id="section_workers" type="number" min="1" step="1" value="1" style="width:90px"></div><small>单模型和批量测量共用此设置；结果页可重新计算方向相关指标。深度起点为实体最上边界。</small></div>
-<div class="card controls"><div><label for="entity">模型输入</label><select id="entity"></select></div><button id="pick">选择其他模型文件</button><div><label for="scale">每模型单位对应毫米（可留空）</label><input id="scale" type="number" min="0" step="any" placeholder="未标定：模型单位"></div><button id="start">开始自动测量</button><small>输出中心线与路径长度、沿线半径及直径、参数汇总；原生实体另提供完整体积、边界面积和包围盒尺寸。</small></div>
-<div class="card controls"><div style="flex:1"><label for="entity_path">模型路径（原生实体目录/JSON、三维体素 .npy/.npz/.tif 或三角网格 .ply）</label><input id="entity_path" style="width:100%" placeholder="粘贴原生实体目录/JSON、三维二值体素 (.npy/.npz/.tif) 或闭合三角网格 (.ply) 的完整路径"></div><button id="add_entity">载入模型路径</button></div>
-<div class="card controls" id="mesh_settings" hidden><div><label for="mesh_pitch">网格目标格距（模型单位）</label><input id="mesh_pitch" type="number" min="0" step="any" placeholder="依据输入特征尺度"></div><div style="flex:1"><label for="mesh_reason">目标格距依据</label><input id="mesh_reason" style="width:100%" placeholder="记录输入自身的离散或特征尺度；不能引用真值轴或半径"></div><small>无法确定尺度时保留未解决状态。细化和半格相位挑战通过后，仍须检查完整叠加。</small></div>
-<details class="card" id="voxel_settings"><summary>体素输入与批量默认设置</summary><div class="controls">
-<div><label for="voxel_pitch">等距体素间距</label><input id="voxel_pitch" type="number" min="0" step="any" placeholder="或从元数据读取"></div>
-<div><label for="voxel_spacing">或 XYZ 三轴间距</label><input id="voxel_spacing" placeholder="0.05, 0.05, 0.2"></div>
-<div><label for="voxel_axis_order">数组轴序</label><select id="voxel_axis_order"><option value="auto">自动读取元数据</option><option value="xyz">XYZ</option><option value="zyx">ZYX</option></select></div>
-<div><label for="voxel_threshold">前景阈值（&gt; 阈值）</label><input id="voxel_threshold" type="number" step="any" value="0"></div>
-<div><label for="voxel_labels">或指定标签值</label><input id="voxel_labels" placeholder="例如 1, 3"></div>
-<div><label for="voxel_unit">源坐标单位</label><select id="voxel_unit"><option value="">读取元数据／未标定</option><option>mm</option><option>cm</option><option>um</option><option>nm</option><option>m</option></select></div>
-<div><label for="voxel_array_key">NPZ 键名</label><input id="voxel_array_key" placeholder="留空自动识别"></div>
-<div><label for="voxel_metadata">可选元数据 JSON 路径</label><input id="voxel_metadata" placeholder="spacing、axis_order、unit"></div>
-<div><label for="voxel_resample_pitch">显式等距重采样间距</label><input id="voxel_resample_pitch" type="number" min="0" step="any" placeholder="各向异性输入必填"></div>
-</div><small>间距始终按 XYZ 填写；OME-TIFF／NPZ 可读取尺度与轴序。选择标签时忽略阈值。各向异性输入仅在指定目标间距后按最近邻重采样，原文件保留，转换体积变化记录在结果中。</small></details>
-<div class="card"><h2>批量测量与历史</h2><label for="batch_inputs">每行一个实体／体素／PLY 路径，或粘贴包含 inputs、defaults 的 JSON 清单</label><textarea id="batch_inputs" rows="5" style="width:100%;background:#101820;color:#e7eff3" placeholder='{"inputs":[{"path":"root.tif","voxel_labels":[1],"voxel_spacing":[0.05,0.05,0.2],"voxel_resample_pitch":0.05}]}'></textarea><label for="batch_manifest">或填写已有清单文件路径（相对路径按该文件位置解析）</label><input id="batch_manifest" style="width:100%"><button id="batch_start">开始批量测量</button><small>逐样本设置优先于默认值；失败项继续保留，其他样本继续运行。导出逐模型汇总和带单位、状态、覆盖率的全部参数；重启后可查看已有批次。</small><div id="batches"></div></div>
-<div class="card"><h2>任务状态</h2><div id="message" class="muted">正在读取…</div><div id="jobs"></div></div>
-<div class="card"><h2>可查看、可导出的结果</h2><div id="results"></div><small>“继承”用于核对已有成果；“本次自动测量”来自新入口。功能与精度是否通过在结果页分别显示。</small></div><iframe id="viewer" title="原实体与测量结果叠加" hidden></iframe></main>
-<script>
-const token='__LOCAL_TOKEN__',$=s=>document.querySelector(s);let current='',selected='',operationError='',inputKinds={},pendingJob='';
-function showMeshSettings(){const k=inputKinds[$('#entity').value];$('#mesh_settings').hidden=k!=='triangle_ply';if(k==='voxel_volume')$('#voxel_settings').open=true;}
-function volumeOptions(){const vector=id=>{const raw=$(id).value.trim();if(!raw)return null;const values=raw.split(/[,\s]+/).map(Number);if(values.some(v=>!Number.isFinite(v)))throw Error('体素参数必须是有限数值');return values;};const pitch=$('#voxel_pitch').value,target=$('#voxel_resample_pitch').value;return {voxel_pitch:pitch?Number(pitch):null,voxel_spacing:vector('#voxel_spacing'),voxel_labels:vector('#voxel_labels'),voxel_axis_order:$('#voxel_axis_order').value,voxel_threshold:Number($('#voxel_threshold').value||0),voxel_array_key:$('#voxel_array_key').value.trim()||null,voxel_unit:$('#voxel_unit').value||null,voxel_metadata:$('#voxel_metadata').value.trim()||null,voxel_resample_pitch:target?Number(target):null};}
-async function post(url,data){const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Root-Local-Token':token},body:JSON.stringify(data)});const result=await response.json();if(!response.ok)throw Error(result.error||response.status);return result;}
-const phases={mesh_resolution:'网格分辨率与相位挑战',mesh_axis_body:'网格中心线体部校正',load_entity:'读取原生实体',entity_loaded:'实体读取完成',skeleton:'自动提取中心线',skeleton_complete:'骨架生成完成',body_correction:'体部校正',graph_quotient:'保留真实环的图表示',junction_correction:'分叉原面校正',junction_correction_complete:'分叉校正完成',geometric_endpoints:'有限实体端部追踪',axis_candidate:'补充端部测量',axis_candidate_progress:'补充中心线与端点计算',axis_candidate_selected:'端部候选通过，继续测量',radius:'原实体截面半径',exports_and_original_boundary:'生成导出及边界显示',measurement_written:'保存测量结果',complete:'结果已生成',pipeline_blocked:'测量阻塞'};
-async function refresh(preferred){try{const state=await fetch('/api/state').then(r=>r.json()),entity=$('#entity');selected=preferred||entity.value||selected;entity.replaceChildren();for(const value of state.entities){inputKinds[value.id]=value.input_kind||'native_entity';const o=document.createElement('option');o.value=value.id;o.textContent=value.label+' · '+(value.input_kind==='triangle_ply'?'三角网格':value.input_kind==='voxel_volume'?'三维体素':'原生实体');entity.append(o);}if([...entity.options].some(o=>o.value===selected))entity.value=selected;showMeshSettings();
- const jobs=$('#jobs');jobs.replaceChildren();let running=false;for(const job of state.jobs){running||=job.running;const item=document.createElement('div');item.className='job';const p=job.progress||{};item.textContent=job.entity_label+'：'+(job.running?(phases[p.phase]||'准备中'):job.supervision?.stop_reason==='USER_CANCELLED'?'已取消':job.measurement_blocked?'完整测量阻塞，保留部分结果':job.exit_code===0?'运行结束，请查看结果':'运行失败，保留日志')+' · '+Math.round(job.elapsed_seconds)+' 秒'+(p.processed?' · '+p.processed+'/'+p.total:p.nodes_processed?' · '+p.nodes_processed+'/'+p.total_nodes:'');if(job.running){const b=document.createElement('button');b.textContent='取消';b.onclick=async()=>{await post('/api/cancel',{job_id:job.id});await refresh();};item.append(' ',b);}jobs.append(item);}
- const batches=$('#batches');batches.replaceChildren();for(const batch of state.batches||[]){running||=batch.running;const item=document.createElement('p');item.textContent=(batch.history?'历史批次 ':'批量 ')+batch.total+' 个模型：'+(batch.running?'正在计算第 '+((batch.progress.index??0)+1)+' 个':batch.summary?'完整几何轴 '+batch.summary.measurements.filter(r=>r.complete_length).length+'/'+batch.total+'；失败 '+(batch.summary.failed_count||0)+'，取消 '+(batch.summary.cancelled_count||0)+'；各项覆盖见汇总':'尚无结束汇总，运行状态待确认；已有记录保留');if(batch.running){const b=document.createElement('button');b.textContent='取消批量任务';b.onclick=async()=>{await post('/api/cancel',{batch_id:batch.id});await refresh();};item.append(' ',b);}if(batch.summary)for(const format of batch.summary.schema==='root-measurer-batch-v002'?['csv','json','parameters']:['csv','json']){const a=document.createElement('a');a.href='/api/batches/'+batch.id+'/'+format;a.textContent=format==='parameters'?'全部参数 CSV':'批量汇总 '+format.toUpperCase();item.append(a);}if(!batch.summary&&Object.keys(batch.progress||{}).length){const a=document.createElement('a');a.href='/api/batches/'+batch.id+'/progress';a.textContent='已有记录与进度 JSONL';item.append(a);}batches.append(item);}
- $('#start').disabled=running||!state.entities.length;$('#batch_start').disabled=running;$('#message').textContent=running?'测量进行中，可随时取消；已完成的结果仍可查看。':state.entities.length?'选择模型后可直接测量。结果记录实际耗时与内存。':'请选择或载入原生实体、三维体素（.npy/.npz/.tif）或三角网格文件。';
- if(operationError)$('#message').textContent=operationError;
- const completed=state.jobs.find(j=>j.id===pendingJob&&!j.running&&j.result_id&&state.deliveries.some(r=>r.id===j.result_id));
- if(completed){current=completed.result_id;pendingJob='';const frame=$('#viewer');frame.hidden=false;frame.src='/result/'+current+'/';frame.scrollIntoView({behavior:'smooth',block:'start'});}
- const results=$('#results');results.replaceChildren();for(const result of state.deliveries){const a=document.createElement('a');a.href='/result/'+result.id+'/';a.textContent=result.label+' · '+(result.provenance==='inherited'?'继承':result.provenance==='reused_axis_new_sections'?'复用轴 / 新截面':result.provenance==='reused_mesh_target_new_challenges'?'复用网格目标轴 / 新挑战与截面':'本次自动测量');a.onclick=e=>{e.preventDefault();current=result.id;const frame=$('#viewer');frame.hidden=false;frame.src=a.href;};results.append(a);}if(!current&&state.deliveries.length){current=state.deliveries[0].id;$('#viewer').hidden=false;$('#viewer').src='/result/'+current+'/';}}
- catch(e){$('#message').textContent=e.message;$('#message').className='bad';}}
-$('#pick').onclick=async()=>{try{const result=await post('/api/select-entity',{});if(result.entity)selected=result.entity.id;operationError='';await refresh(selected);}catch(e){operationError=e.message;$('#message').textContent=e.message;}};
-$('#entity').onchange=showMeshSettings;
-$('#start').onclick=async()=>{try{const raw=$('#scale').value,pitch=$('#mesh_pitch').value,workers=Number($('#section_workers').value||1);const job=await post('/api/jobs',{entity_id:$('#entity').value,vertical_axis:$('#vertical_axis').value,down_sign:Number($('#down_sign').value),section_workers:workers,scale_mm:raw?Number(raw):null,mesh_target_pitch:pitch?Number(pitch):null,mesh_target_reason:$('#mesh_reason').value,...volumeOptions()});pendingJob=job.job_id;operationError='';await refresh();}catch(e){operationError=e.message;$('#message').textContent=e.message;}};
-$('#add_entity').onclick=async()=>{try{const result=await post('/api/register-entity',{path:$('#entity_path').value});selected=result.entity.id;operationError='';await refresh(selected);}catch(e){operationError=e.message;$('#message').textContent=operationError;}};
-$('#batch_start').onclick=async()=>{try{const text=$('#batch_inputs').value.trim(),raw=$('#scale').value,workers=Number($('#section_workers').value||1);let payload=text.startsWith('{')?JSON.parse(text):{inputs:text.startsWith('[')?JSON.parse(text):text.split(/\r?\n/).map(s=>s.trim()).filter(Boolean)};payload.defaults={vertical_axis:$('#vertical_axis').value,down_sign:Number($('#down_sign').value),section_workers:workers,scale_mm:raw?Number(raw):null,mesh_target_pitch:$('#mesh_pitch').value?Number($('#mesh_pitch').value):null,mesh_target_reason:$('#mesh_reason').value,...volumeOptions(),...(payload.defaults||{})};if($('#batch_manifest').value.trim())payload.manifest_path=$('#batch_manifest').value.trim();await post('/api/batches',payload);operationError='';await refresh();}catch(e){operationError=e.message;$('#message').textContent=operationError;}};
-refresh();setInterval(refresh,2000);
-</script></html>
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="root-local-token" content="__LOCAL_TOKEN__">
+  <title>根系三维测量工作台 · Root 3D Measurer</title>
+  <link rel="stylesheet" href="/model_delivery_ui.css">
+</head>
+<body>
+<div class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-icon" aria-hidden="true">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3v7"/>
+          <path d="M12 10c0 4-3 6-6 9"/>
+          <path d="M12 10c0 4 3 6 6 9"/>
+          <path d="M12 13v8"/>
+          <path d="M8.5 14.5c-1.5 0-3 .8-4.5 1.5"/>
+          <path d="M15.5 14.5c1.5 0 3 .8 4.5 1.5"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <h1>根系三维测量工作台</h1>
+        <span id="app_version" class="badge badge-accent">v0.3.2</span>
+      </div>
+    </div>
+
+    <div class="topbar-meta">
+      <span id="workspace_path" class="workspace-pill" title="当前工作区目录">正在连接本机工作区…</span>
+      <span id="live_status_pill" class="badge">
+        <span id="live_status_dot" class="status-dot"></span>
+        <span id="live_status_text">就绪</span>
+      </span>
+      <button type="button" id="theme_toggle" class="btn-sm" title="切换深色 / 浅色界面">浅色模式</button>
+    </div>
+  </header>
+
+  <div class="app-body">
+    <aside class="sidebar" aria-label="工作台导航与结果列表">
+      <nav class="nav-list" role="tablist" aria-label="功能分区">
+        <button type="button" class="nav-btn active" data-view="single" role="tab" aria-selected="true">
+          <span class="nav-label">单模型测量</span>
+          <span id="nav_entities_count" class="badge">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="batch" role="tab" aria-selected="false">
+          <span class="nav-label">批量测量与历史</span>
+          <span id="nav_batches_count" class="badge">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="viewer" role="tab" aria-selected="false">
+          <span class="nav-label">3D 结果查看器</span>
+          <span id="nav_results_count" class="badge">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-view="cli" role="tab" aria-selected="false">
+          <span class="nav-label">CLI 命令助手</span>
+          <span class="badge badge-info">14</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-head">
+          <span>测量结果记录</span>
+          <span id="results_count_hint" class="muted">0 项</span>
+        </div>
+        <input id="result_filter" type="search" placeholder="筛选运行号 / 模型名 / 状态…" aria-label="筛选测量结果">
+        <div id="results" class="results-list" aria-live="polite"></div>
+      </div>
+
+      <div id="sidebar_active_job" class="sidebar-footer" hidden></div>
+    </aside>
+
+    <main id="main_stage" class="main-stage">
+      <!-- VIEW 1: SINGLE MEASUREMENT -->
+      <section id="view_single" class="stack">
+        <div id="message" class="banner">正在读取本机工作区状态…</div>
+
+        <div class="stage-grid">
+          <div class="stack">
+            <div class="card">
+              <div class="card-header">
+                <div class="card-title-group">
+                  <h2>1. 模型输入</h2>
+                  <span class="badge">原生实体</span>
+                  <span class="badge">.npy / .npz / .tif</span>
+                  <span class="badge">.ply</span>
+                </div>
+              </div>
+
+              <div class="stack" style="gap:10px">
+                <div>
+                  <label for="entity">已载入模型</label>
+                  <div class="input-row">
+                    <select id="entity"></select>
+                    <button type="button" id="pick">选择本地文件</button>
+                  </div>
+                </div>
+
+                <div>
+                  <label for="entity_path">或直接粘贴完整路径（原生实体目录/JSON、三维体素或闭合 PLY）</label>
+                  <div class="input-row">
+                    <input id="entity_path" type="text" placeholder="例如 F:\data\root_solid 或 F:\data\root_ct.tif">
+                    <button type="button" id="add_entity">载入路径</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>2. 通用测量与方向设置</h2>
+                <small>单模型与批量共用；原输入保持只读</small>
+              </div>
+              <div class="form-grid">
+                <div>
+                  <label for="scale">每模型单位毫米数（可选）</label>
+                  <input id="scale" type="number" min="0" step="any" placeholder="留空按体素单位或模型单位">
+                </div>
+                <div>
+                  <label for="vertical_axis">形态指标竖直轴</label>
+                  <select id="vertical_axis">
+                    <option value="z">Z 轴</option>
+                    <option value="y">Y 轴</option>
+                    <option value="x">X 轴</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="down_sign">向下方向</label>
+                  <select id="down_sign">
+                    <option value="-1">负方向向下</option>
+                    <option value="1">正方向向下</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="section_workers">截面并发进程数</label>
+                  <input id="section_workers" type="number" min="1" step="1" value="1">
+                </div>
+              </div>
+              <p class="muted" style="margin:10px 0 0">输出中心线与路径长度、沿线半径/直径、17 项形态指标与完整体积/表面积；深度起点为实体最上边界。</p>
+            </div>
+
+            <div class="card" id="mesh_settings" hidden>
+              <div class="card-header">
+                <h2>三角网格（PLY）分辨率设置</h2>
+                <span class="badge badge-warn">兼容流程</span>
+              </div>
+              <div class="form-grid-2">
+                <div>
+                  <label for="mesh_pitch">网格目标格距（模型单位）</label>
+                  <input id="mesh_pitch" type="number" min="0" step="any" placeholder="依据输入特征尺度">
+                </div>
+                <div>
+                  <label for="mesh_reason">目标格距依据</label>
+                  <input id="mesh_reason" type="text" placeholder="记录输入离散/特征尺度；不得引用真值">
+                </div>
+              </div>
+              <small style="display:block;margin-top:8px">原三角面用于半径截面，派生占据仅用于轴提取；分辨率与相位挑战未通过时明确阻塞。</small>
+            </div>
+
+            <details class="fold" id="voxel_settings">
+              <summary>3. 三维体素输入与批量默认设置（.npy / .npz / .tif）</summary>
+              <div class="form-grid-3">
+                <div>
+                  <label for="voxel_pitch">等距体素间距</label>
+                  <input id="voxel_pitch" type="number" min="0" step="any" placeholder="或从元数据读取">
+                </div>
+                <div>
+                  <label for="voxel_spacing">或 XYZ 三轴间距</label>
+                  <input id="voxel_spacing" type="text" placeholder="0.05, 0.05, 0.2">
+                </div>
+                <div>
+                  <label for="voxel_axis_order">数组轴序</label>
+                  <select id="voxel_axis_order">
+                    <option value="auto">自动读取元数据</option>
+                    <option value="xyz">XYZ</option>
+                    <option value="zyx">ZYX</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="voxel_threshold">前景阈值（&gt; 阈值）</label>
+                  <input id="voxel_threshold" type="number" step="any" value="0">
+                </div>
+                <div>
+                  <label for="voxel_labels">或指定标签值</label>
+                  <input id="voxel_labels" type="text" placeholder="例如 1, 3">
+                </div>
+                <div>
+                  <label for="voxel_unit">源坐标单位</label>
+                  <select id="voxel_unit">
+                    <option value="">读取元数据 / 未标定</option>
+                    <option value="mm">mm</option>
+                    <option value="cm">cm</option>
+                    <option value="um">um</option>
+                    <option value="nm">nm</option>
+                    <option value="m">m</option>
+                  </select>
+                </div>
+                <div>
+                  <label for="voxel_array_key">NPZ 键名</label>
+                  <input id="voxel_array_key" type="text" placeholder="留空自动识别">
+                </div>
+                <div>
+                  <label for="voxel_metadata">可选采集元数据 JSON</label>
+                  <input id="voxel_metadata" type="text" placeholder="spacing、axis_order、unit">
+                </div>
+                <div>
+                  <label for="voxel_resample_pitch">显式等距重采样间距</label>
+                  <input id="voxel_resample_pitch" type="number" min="0" step="any" placeholder="各向异性输入必填">
+                </div>
+              </div>
+              <small style="display:block;margin-top:8px">间距始终按 XYZ 填写；指定标签时忽略阈值。各向异性输入仅在显式给出重采样间距后按最近邻转换，原文件保留只读。</small>
+            </details>
+
+            <div class="action-row">
+              <button type="button" id="start" class="btn-primary">开始自动测量</button>
+              <button type="button" id="goto_cli_from_single" class="btn-ghost">在 CLI 命令助手中自定义 →</button>
+            </div>
+          </div>
+
+          <div class="stack">
+            <div class="card">
+              <div class="card-header">
+                <h2>等效 CLI 命令（实时同步）</h2>
+                <button type="button" id="copy_single_cli" class="btn-sm">复制命令</button>
+              </div>
+              <pre id="single_cli_preview" class="cli-box"></pre>
+              <small style="display:block;margin-top:8px">与当前表单参数完全一致；可在终端直接复现单次测量，无需打开浏览器。</small>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>任务执行状态</h2>
+                <small>本地受监督进程 · 8 GiB 默认预算</small>
+              </div>
+              <div id="jobs" class="stack" style="gap:8px">
+                <small class="muted">尚无本次会话的测量任务。</small>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: BATCH MEASUREMENT -->
+      <section id="view_batch" class="stack" hidden>
+        <div class="stage-grid">
+          <div class="card stack">
+            <div class="card-header">
+              <h2>批量测量配置</h2>
+              <button type="button" id="fill_batch_sample" class="btn-sm">填入混合格式模板</button>
+            </div>
+            <div>
+              <label for="batch_inputs">每行一个原生实体 / 体素 / PLY 路径，或粘贴包含 <code>inputs</code>、<code>defaults</code> 的 JSON 清单</label>
+              <textarea id="batch_inputs" rows="7" placeholder='{"defaults":{"section_workers":2},"inputs":[{"id":"root_a","path":"root_a.tif","voxel_labels":[1],"voxel_spacing":[0.05,0.05,0.2],"voxel_resample_pitch":0.05}]}'></textarea>
+            </div>
+            <div>
+              <label for="batch_manifest">或指定已有清单文件路径（相对路径按该文件所在目录解析）</label>
+              <input id="batch_manifest" type="text" placeholder="例如 F:\data\inputs.json">
+            </div>
+            <div class="banner" id="batch_defaults_note">当前共享默认设置将自动沿用“单模型测量”页中的方向、尺度、进程数与体素参数；逐样本字段优先级最高。</div>
+            <div class="action-row">
+              <button type="button" id="batch_start" class="btn-primary">开始批量测量</button>
+              <small>失败样本保留错误与分母，其余样本继续运行。</small>
+            </div>
+          </div>
+
+          <div class="stack">
+            <div class="card">
+              <div class="card-header">
+                <h2>等效批量 CLI 命令</h2>
+                <button type="button" id="copy_batch_cli" class="btn-sm">复制命令</button>
+              </div>
+              <pre id="batch_cli_preview" class="cli-box"></pre>
+              <small style="display:block;margin-top:8px">支持传入清单 JSON，也支持在终端直接跟多个模型文件路径。</small>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h2>历史批次与导出</h2>
+                <small>重启工作台自动恢复，不自动重跑</small>
+              </div>
+              <div id="batches" class="stack" style="gap:8px">
+                <small class="muted">暂无批量测量记录。</small>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 3: 3D RESULT VIEWER -->
+      <section id="view_viewer" class="stack" style="flex:1;min-height:0" hidden>
+        <div class="viewer-toolbar-bar">
+          <div class="action-row" style="min-width:0;flex:1">
+            <label for="viewer_select" style="margin:0;white-space:nowrap">当前结果</label>
+            <select id="viewer_select" style="max-width:340px"></select>
+            <span id="viewer_run_badge" class="badge badge-accent" hidden></span>
+            <span id="viewer_time_badge" class="badge" hidden></span>
+          </div>
+          <div class="action-row">
+            <button type="button" id="viewer_cli_jump" class="btn-sm">此结果的 CLI 命令</button>
+            <a id="viewer_open_tab" class="btn btn-sm" target="_blank" rel="noopener" hidden>新标签页打开 ↗</a>
+          </div>
+        </div>
+        <div id="viewer_empty" class="card" style="text-align:center;padding:40px 20px">
+          <h2>尚未选择测量结果</h2>
+          <p class="muted" style="margin-top:8px">在左侧“测量结果记录”中点击任意一次运行，或先完成一次自动测量。</p>
+        </div>
+        <iframe id="viewer" title="原实体与测量结果叠加" hidden></iframe>
+      </section>
+
+      <!-- VIEW 4: CLI COMMAND ASSISTANT -->
+      <section id="view_cli" class="stack" hidden>
+        <div class="stage-grid">
+          <div class="card stack">
+            <div class="card-header">
+              <h2>交互式 CLI 命令生成器</h2>
+              <div class="action-row">
+                <label for="cli_shell_mode" style="margin:0">Shell 引号</label>
+                <select id="cli_shell_mode" style="width:auto">
+                  <option value="powershell">PowerShell / CMD</option>
+                  <option value="posix">Bash / Zsh</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="form-grid-2">
+              <div>
+                <label for="cli_subcommand">选择子命令</label>
+                <select id="cli_subcommand">
+                  <option value="measure">measure — 单模型自动测量</option>
+                  <option value="batch">batch — 批量测量（清单或多路径）</option>
+                  <option value="import-volume">import-volume — 三维体素转原生实体包</option>
+                  <option value="list">list — 列出工作区运行与批次</option>
+                  <option value="inspect">inspect — 只读检查实体/体素/结果/批次</option>
+                  <option value="view">view — 只读浏览器查看单份结果</option>
+                  <option value="export">export — SHA 校验并导出 CSV / JSON</option>
+                  <option value="morphology">morphology — 增量计算 17 项形态与深度分布</option>
+                  <option value="phenotype">phenotype — 增量计算表型分布与根轴标注</option>
+                  <option value="length">length — 显式根段区间三维弧长查询</option>
+                  <option value="radius">radius — 连续轴位置原实体截面半径查询</option>
+                  <option value="score">score — 独立参考图精度评分</option>
+                  <option value="demo">demo — 生成可复现合成演示实体</option>
+                  <option value="gui">gui — 启动本机浏览器工作台</option>
+                </select>
+              </div>
+              <div>
+                <label for="cli_output_format">输出格式</label>
+                <select id="cli_output_format">
+                  <option value="default">命令默认格式</option>
+                  <option value="text">可读文本摘要（--format text）</option>
+                  <option value="json">紧凑 JSON（--format json）</option>
+                  <option value="json_pretty">缩进 JSON（--format json --pretty）</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="cli_dynamic_fields" class="form-grid-2"></div>
+
+            <div>
+              <div class="cli-box-header">
+                <label style="margin:0">生成的可执行命令</label>
+                <button type="button" id="copy_builder_cli" class="btn-primary btn-sm">复制命令</button>
+              </div>
+              <pre id="builder_cli_output" class="cli-box"></pre>
+              <small id="builder_cli_hint" class="muted" style="display:block;margin-top:6px"></small>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>全部 14 个子命令速查</h2>
+              <span class="badge badge-info">完整手册见 docs/cli.md</span>
+            </div>
+            <div class="table-wrap" style="max-height:540px">
+              <table>
+                <thead>
+                  <tr><th>命令</th><th>类别</th><th>说明</th></tr>
+                </thead>
+                <tbody id="cli_cheatsheet_body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</div>
+<script type="module" src="/model_delivery_workspace.js"></script>
+</body>
+</html>

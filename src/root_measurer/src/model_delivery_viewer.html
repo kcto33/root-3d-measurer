@@ -1,17 +1,173 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>根系实体测量器</title>
-<style>
-*{box-sizing:border-box}body{margin:0;background:#101820;color:#e7eff3;font:14px system-ui}header{padding:18px 24px;border-bottom:1px solid #344650}h1{font-size:22px;margin:0 0 8px}h2{font-size:16px;margin:0 0 12px}.muted,small{color:#a9bdc8}main{display:grid;grid-template-columns:minmax(420px,1fr) 350px;gap:14px;padding:14px}.card{background:#182630;border:1px solid #354b59;border-radius:8px;padding:14px;margin-bottom:12px}#scene{width:100%;height:65vh;min-height:420px;background:#0d1921;touch-action:none}canvas{display:block}#chart{width:100%;height:190px}#stats{display:flex;gap:22px;flex-wrap:wrap}.stat{font-size:23px}.stat small{font-size:12px;display:block}button,select,a.action{background:#254251;border:1px solid #52788b;border-radius:5px;color:#f2f7fa;padding:7px;cursor:pointer;text-decoration:none}select{width:100%;margin:10px 0}label{display:inline-block;margin:7px 12px 7px 0}#detail{font:12px ui-monospace;white-space:pre-wrap;max-height:280px;overflow:auto}#issues{max-height:260px;overflow:auto}.issue{display:block;font-size:11px;width:100%;margin:6px 0;text-align:left;color:#ffb7ad}.downloads{display:flex;gap:8px;flex-wrap:wrap}footer{padding:0 25px 20px}.good{color:#7be0b8}.warn{color:#ffc278}input[type=range]{width:120px;vertical-align:middle}@media(max-width:850px){main{display:block}#scene{height:55vh}}
-</style></head><body>
-<header><h1>根系实体测量器</h1><div id="binding" class="muted">正在读取完整实体与测量结果…</div></header>
-<main><section><div class="card" id="stats"></div>
-<div class="card"><div><label><input id="surface" type="checkbox" checked>原实体边界</label><label><input id="axis" type="checkbox" checked>中心线</label><label><input id="missing" type="checkbox" checked>缺失标记</label><label>透明度 <input id="opacity" type="range" min="0" max="1" step=".02" value=".22"></label><button id="reset">复位视角</button></div><canvas id="scene"></canvas><small id="surface_note">拖动旋转，滚轮缩放。边界按实体原坐标显示；显示用 float32 不改变测量数据。</small></div>
-<div class="card"><h2>路径与沿线半径</h2><select id="path"></select><canvas id="chart"></canvas><small>仅显示实测样本；红色标记为缺失。输出有效率按弧长加权，参考覆盖率另列。</small></div></section>
-<aside><div class="card"><h2>导出同一份测量结果</h2><div id="downloads" class="downloads"></div></div>
-<div class="card" id="parameter_card" hidden><h2>模型参数</h2><div id="parameters"></div><p class="muted">半径统计仅覆盖有效实测弧段；实体体积与面积直接来自输入模型。完整长度与精度状态分别显示。</p></div>
-<div class="card"><h2>选中路径 / 采样位置</h2><pre id="detail">选择路径或点击半径图中的采样点。</pre></div>
-<div class="card"><h2>结果来源与验收</h2><div id="acceptance"></div></div>
-<div class="card"><h2>缺失与未解决项</h2><div id="issue_count"></div><div id="issues"></div></div></aside></main>
-<footer class="muted">几何量与物理/生物表型资格分别处理。参考覆盖率未验证时显示“未评分”。继承结果不代表新入口重新测量通过。</footer>
-<script src="/model_delivery_viewer.js"></script></body></html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>根系三维测量结果 · Root 3D Measurer</title>
+  <link rel="stylesheet" href="/model_delivery_ui.css">
+</head>
+<body class="viewer-body">
+  <header class="viewer-header">
+    <div class="viewer-header-main">
+      <div class="viewer-title-row">
+        <h1 id="case_heading">根系实体测量结果</h1>
+        <span id="meta_run_badge" class="badge badge-accent mono" hidden></span>
+        <span id="meta_stage_badge" class="badge" hidden></span>
+        <span id="meta_scale_badge" class="badge badge-info" hidden></span>
+        <span id="meta_precision_badge" class="badge" hidden></span>
+      </div>
+      <div id="binding" class="muted">正在读取完整实体与测量结果…</div>
+    </div>
+    <div class="action-row">
+      <button type="button" id="viewer_jump_cli" class="btn-sm">CLI 命令</button>
+      <button type="button" id="viewer_theme_toggle" class="btn-sm">浅色模式</button>
+    </div>
+  </header>
+
+  <main class="viewer-container">
+    <section id="stats" class="kpi-strip" aria-label="核心测量指标"></section>
+
+    <div class="viewer-split">
+      <!-- LEFT COLUMN: 3D VIEWPORT + RADIUS CURVE -->
+      <section class="stack">
+        <div class="card viewport-card">
+          <div class="viewport-controls">
+            <div class="viewport-toggles">
+              <label><input id="surface" type="checkbox" checked>原实体边界</label>
+              <label><input id="axis" type="checkbox" checked>中心线</label>
+              <label><input id="missing" type="checkbox" checked>缺失标记</label>
+              <label>
+                透明度
+                <input id="opacity" type="range" min="0" max="1" step=".02" value=".22" style="width:92px">
+                <span id="opacity_val" class="num muted">22%</span>
+              </label>
+            </div>
+            <div class="viewport-presets">
+              <button type="button" class="btn-sm" data-cam="iso" title="等轴测视角">等轴</button>
+              <button type="button" class="btn-sm" data-cam="px" title="+X 侧视">+X</button>
+              <button type="button" class="btn-sm" data-cam="py" title="+Y 正视">+Y</button>
+              <button type="button" class="btn-sm" data-cam="pz" title="俯视视角">俯视</button>
+              <button type="button" id="canvas_bg_toggle" class="btn-sm" title="切换 3D 视口背景色">亮底</button>
+              <button type="button" id="reset" class="btn-sm">复位</button>
+            </div>
+          </div>
+
+          <div class="canvas-wrap">
+            <div id="viewport_mode_pill" class="canvas-mode-pill" hidden></div>
+            <canvas id="scene"></canvas>
+            <div class="canvas-legend" aria-hidden="true">
+              <span class="legend-item"><i class="legend-swatch" style="background:#3de8c9"></i>中心线</span>
+              <span class="legend-item"><i class="legend-swatch" style="background:#ffbd40"></i>当前路径</span>
+              <span class="legend-item"><i class="legend-swatch" style="background:#ff40ed"></i>交互 / 根轴高亮</span>
+              <span class="legend-item"><i class="legend-swatch" style="background:#ff5961"></i>缺失 / 未解端点</span>
+            </div>
+          </div>
+          <small id="surface_note" style="display:block;margin-top:8px">左键拖动旋转，滚轮缩放。边界按实体原坐标显示；显示用 float32 不改变测量数据。</small>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>路径与沿线单分支半径</h2>
+            <small id="path_count_badge" class="badge"></small>
+          </div>
+          <select id="path" style="margin-bottom:10px"></select>
+          <canvas id="chart"></canvas>
+          <small style="display:block;margin-top:8px">仅显示实测单分支样本，点击任意点查看坐标与截面状态；红色点为缺失样本。输出有效率按弧长加权，参考覆盖率另列。</small>
+        </div>
+      </section>
+
+      <!-- RIGHT COLUMN: 5-TAB INSPECTOR -->
+      <aside class="inspector-shell">
+        <div class="tab-bar" role="tablist" aria-label="结果检查分区">
+          <button type="button" class="tab-btn active" data-tab="overview" role="tab" aria-selected="true">总览与参数</button>
+          <button type="button" class="tab-btn" data-tab="measure" role="tab" aria-selected="false">模型测量</button>
+          <button type="button" class="tab-btn" data-tab="morphology" role="tab" aria-selected="false">形态指标</button>
+          <button type="button" class="tab-btn" data-tab="phenotype" role="tab" aria-selected="false">
+            表型与标注 <span id="tab_review_badge" class="badge badge-warn" hidden></span>
+          </button>
+          <button type="button" class="tab-btn" data-tab="export" role="tab" aria-selected="false">导出与 CLI</button>
+        </div>
+
+        <!-- TAB 1: OVERVIEW & PARAMETERS -->
+        <div id="tab_overview" class="tab-panel">
+          <div class="card" id="parameter_card" hidden>
+            <div class="card-header">
+              <h2>模型参数</h2>
+              <small>完整长度与精度状态分别显示</small>
+            </div>
+            <div id="parameters"></div>
+            <p class="muted" style="margin:8px 0 0">半径统计仅覆盖有效实测弧段；实体体积与面积直接来自输入模型。</p>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>选中路径 / 采样位置详情</h2>
+            </div>
+            <pre id="detail">选择路径或点击半径图中的采样点。</pre>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>结果来源与验收</h2>
+            </div>
+            <div id="acceptance" class="banner"></div>
+          </div>
+
+          <div id="slot_validation" class="stack"></div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>单分支缺失与其他未解决项</h2>
+              <span id="issue_badge" class="badge">0</span>
+            </div>
+            <small id="issue_count" class="muted" style="display:block;margin-bottom:6px"></small>
+            <input id="issue_filter" type="search" placeholder="筛选故障码或坐标…" aria-label="筛选未解决项">
+            <div id="issues"></div>
+          </div>
+        </div>
+
+        <!-- TAB 2: INTERACTIVE MEASUREMENT -->
+        <div id="tab_measure" class="tab-panel" hidden>
+          <div id="slot_interaction"></div>
+        </div>
+
+        <!-- TAB 3: MORPHOLOGY -->
+        <div id="tab_morphology" class="tab-panel" hidden>
+          <div id="slot_morphology"></div>
+        </div>
+
+        <!-- TAB 4: PHENOTYPING & AXIS ANNOTATIONS -->
+        <div id="tab_phenotype" class="tab-panel" hidden>
+          <div id="slot_phenotyping"></div>
+        </div>
+
+        <!-- TAB 5: EXPORTS & CLI -->
+        <div id="tab_export" class="tab-panel" hidden>
+          <div class="card">
+            <div class="card-header">
+              <h2>导出同一份测量结果</h2>
+              <span class="badge badge-good">SHA-256 校验</span>
+            </div>
+            <div id="downloads" class="downloads"></div>
+            <small style="display:block;margin-top:10px">所有导出均在下载前校验原测量与源实体字节哈希，外部评分与主测量字段分离。</small>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>本结果常用 CLI 命令</h2>
+              <span class="badge badge-info">root-measurer</span>
+            </div>
+            <div id="cli_commands"></div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+
+  <footer class="viewer-footer">
+    几何量与物理/生物表型资格分别处理。参考覆盖率未验证时显示“未评分”。继承结果不代表新入口重新测量通过。
+  </footer>
+
+  <script src="/model_delivery_viewer.js"></script>
+</body>
+</html>

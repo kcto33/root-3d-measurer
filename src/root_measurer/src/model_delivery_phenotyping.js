@@ -1,49 +1,16 @@
 // Additive phenotype analysis and measurement-bound human annotations.
 // All model/user strings enter the DOM through textContent, never HTML.
-export async function installPhenotyping({apiURL, report, graph, paths, scene, project, highlight, after}) {
+export async function installPhenotyping({apiURL, report, graph, paths, scene, project, highlight, after, container, onPickModeChange, onReviewCount}) {
   const existing = document.getElementById('phenotyping_card');
   if (existing) return;
   const card = document.createElement('section');
   card.className = 'card';
   card.id = 'phenotyping_card';
   card.innerHTML = `
-    <style>
-      #phenotyping_card{font-size:13px;line-height:1.55}
-      #phenotyping_card h3{font-size:14px;margin:15px 0 8px}
-      #phenotyping_card p{margin:8px 0}
-      #phenotyping_card details{border-top:1px solid #344b58;padding-top:10px;margin-top:12px}
-      #phenotyping_card summary{cursor:pointer;font-weight:600;color:#dcebf1}
-      #phenotyping_card label{display:block;margin:7px 0 3px;font-size:12px}
-      #phenotyping_card input,#phenotyping_card select{display:block;width:100%;max-width:100%;background:#10202a;color:#e6f1f5;border:1px solid #507185;border-radius:5px;padding:7px;margin:3px 0 7px;font:inherit}
-      #phenotyping_card input:focus,#phenotyping_card select:focus,#phenotyping_card button:focus-visible{outline:2px solid #74ddc8;outline-offset:2px}
-      #phenotyping_card button{font:inherit;line-height:1.35;margin:2px 0}
-      #phenotyping_card button:disabled{cursor:default;opacity:.45}
-      #phenotyping_card .ph-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:5px 10px}
-      #phenotyping_card .ph-actions{display:flex;flex-wrap:wrap;gap:6px;margin:9px 0}
-      #phenotyping_card .ph-primary{background:#216153;border-color:#68c3ac}
-      #phenotyping_card .ph-note{color:#a9bdc8;font-size:12px}
-      #phenotyping_card .ph-status{padding:9px 10px;border-radius:5px;background:#10212b;border-left:3px solid #76c5b4;overflow-wrap:anywhere}
-      #phenotyping_card .ph-error{border-left-color:#ef927d;color:#ffd0bd}
-      #phenotyping_card .ph-warning{border-left-color:#e2ae67;color:#f4cf9b}
-      #phenotyping_card .ph-chip{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:7px;background:#12212c;border-radius:5px;margin:5px 0}
-      #phenotyping_card .ph-chip span{overflow-wrap:anywhere}
-      #phenotyping_card .ph-stat{padding:9px;background:#11212b;border-radius:5px;min-width:0}
-      #phenotyping_card .ph-stat strong{display:block;font-size:19px;font-weight:500;color:#8cdec9;overflow-wrap:anywhere}
-      #phenotyping_card .ph-stat small{display:block;font-size:11px}
-      #phenotyping_card .ph-table{overflow:auto;max-height:330px;margin-top:8px}
-      #phenotyping_card table{width:100%;border-collapse:collapse;font-size:11px;white-space:nowrap}
-      #phenotyping_card th,#phenotyping_card td{text-align:left;padding:6px 7px;border-bottom:1px solid #2e4451}
-      #phenotyping_card th{color:#bdd0dc;position:sticky;top:0;background:#192c37;z-index:1}
-      #phenotyping_card .ph-bars{margin:10px 0}
-      #phenotyping_card .ph-bar{display:grid;grid-template-columns:minmax(55px,90px) 1fr minmax(45px,68px);gap:7px;align-items:center;font-size:11px;margin:6px 0}
-      #phenotyping_card .ph-track{height:9px;background:#0e1c25;border-radius:3px;overflow:hidden}
-      #phenotyping_card .ph-fill{height:100%;background:#70cdb6;border-radius:3px}
-      #phenotyping_card .ph-junction{padding:8px;background:#12232d;border-radius:6px;margin:7px 0}
-      #phenotyping_card .ph-selected{color:#8de3c8}
-      #phenotyping_card canvas{width:100%;height:auto;border:1px solid #344b58;border-radius:5px;margin-top:8px;background:#0e1d26}
-      #phenotyping_card .ph-nowrap{white-space:nowrap}
-    </style>
-    <h2>根系表型与根轴标注</h2>
+    <div class="card-header">
+      <h2>根系表型与根轴标注</h2>
+      <span class="badge">可核对 / SHA 绑定</span>
+    </div>
     <p class="ph-note">先查看直径与方向分布，再指定根基并核对根轴。候选结构、人工确认和几何精度验收分别记录。</p>
     <p id="ph_status" class="ph-status" role="status" aria-live="polite">正在载入当前测量的表型分析…</p>
     <div id="ph_stats" class="ph-grid"></div>
@@ -101,7 +68,8 @@ export async function installPhenotyping({apiURL, report, graph, paths, scene, p
       <input id="ph_import_file" type="file" accept=".json,application/json" hidden style="display:none">
       <div id="ph_csv_buttons" class="ph-actions"></div><p id="ph_binding" class="ph-note"></p>
     </details>`;
-  after.before(card);
+  if (container) container.replaceChildren(card);
+  else after.before(card);
   const $ = selector => card.querySelector(selector);
   const defaults = {vertical_axis:'z', down_sign:-1, diameter_edges:[.5,1,2], depth_bins:10,
     depth_edges:null, inclination_edges_deg:[0,15,30,45,60,75,90], azimuth_edges_deg:[0,15,30,45,60,75,90,105,120,135,150,165,180], bearing_edges_deg:[0,45,90,135,180,225,270,315,360],
@@ -317,6 +285,7 @@ export async function installPhenotyping({apiURL, report, graph, paths, scene, p
     const stats=$('#ph_stats');stats.replaceChildren();
     const review=result.review_summary;
     $('#ph_review_summary').textContent=review?'复核清单：'+review.components_without_unique_base+' 个分量待核对根基，'+review.unresolved_junction_count+' 处分叉续接未决，'+review.unconfirmed_axis_count+' 条根轴未人工确认；未解几何端点 '+(review.unresolved_geometric_endpoint_count??'未评估')+'。局部缺项保留在导出中。':'';
+    if(review&&typeof onReviewCount==='function')onReviewCount((review.components_without_unique_base||0)+(review.unresolved_junction_count||0)+(review.unconfirmed_axis_count||0));
     const interpretable=(a.axes||[]).filter(axis=>['CANDIDATE','CONFIRMED','AUTO_INFERRED'].includes(axis.confirmation_status)).length;
     for(const [label,value,note] of [['已提取轴长',format(d.total_axis_length)+' '+unit(),d.partial_axis?'仅当前提取部分':'完整性与精度另验'],
       ['合格半径覆盖',percent(d.sample_coverage?.qualified_radius_arc_fraction),'以已提取轴长为分母'],
@@ -464,12 +433,17 @@ export async function installPhenotyping({apiURL, report, graph, paths, scene, p
     let ymax=0;for(const sample of samples)if(finite(sample.diameter))ymax=Math.max(ymax,sample.diameter);
     const xmax=axis.length||1;ymax=ymax?ymax*1.1:1;
     const x=s=>left+(width-left-right)*s/xmax,y=d=>height-bottom-(height-top-bottom)*d/ymax;
-    ctx.strokeStyle='#657f8f';ctx.beginPath();ctx.moveTo(left,top);ctx.lineTo(left,height-bottom);ctx.lineTo(width-right,height-bottom);ctx.stroke();
-    ctx.fillStyle='#b7ccd6';ctx.font='10px system-ui';ctx.fillText('直径 / '+unit(),6,12);ctx.fillText(format(ymax),3,top+5);ctx.fillText('0',left-10,height-bottom+13);ctx.fillText(format(xmax)+' '+unit(),width-85,height-7);
+    const styles=getComputedStyle(document.documentElement);
+    const axisStroke=styles.getPropertyValue('--muted').trim()||'#657f8f';
+    const textFill=styles.getPropertyValue('--muted').trim()||'#b7ccd6';
+    const sampleFill=styles.getPropertyValue('--accent').trim()||'#83ddc3';
+    const missingStroke=styles.getPropertyValue('--danger').trim()||'#e68c82';
+    ctx.strokeStyle=axisStroke;ctx.beginPath();ctx.moveTo(left,top);ctx.lineTo(left,height-bottom);ctx.lineTo(width-right,height-bottom);ctx.stroke();
+    ctx.fillStyle=textFill;ctx.font='10px system-ui';ctx.fillText('直径 / '+unit(),6,12);ctx.fillText(format(ymax),3,top+5);ctx.fillText('0',left-10,height-bottom+13);ctx.fillText(format(xmax)+' '+unit(),width-85,height-7);
     const step=Math.max(1,Math.ceil(samples.length/1200));
     for(let i=0;i<samples.length;i++) {
-      const row=samples[i];if(!row.available){ctx.strokeStyle='#e68c82';ctx.beginPath();ctx.moveTo(x(row.support_start),height-bottom+3);ctx.lineTo(x(row.support_end),height-bottom+3);ctx.stroke();}
-      else if(i%step===0&&finite(row.diameter)){ctx.fillStyle='#83ddc3';ctx.beginPath();ctx.arc(x(row.s),y(row.diameter),2,0,Math.PI*2);ctx.fill();}
+      const row=samples[i];if(!row.available){ctx.strokeStyle=missingStroke;ctx.beginPath();ctx.moveTo(x(row.support_start),height-bottom+3);ctx.lineTo(x(row.support_end),height-bottom+3);ctx.stroke();}
+      else if(i%step===0&&finite(row.diameter)){ctx.fillStyle=sampleFill;ctx.beginPath();ctx.arc(x(row.s),y(row.diameter),2,0,Math.PI*2);ctx.fill();}
     }
     add(parent,'p','横轴为沿线弧长，'+(axis.arc_origin==='axis_base'?'从根轴基部计起；':axis.arc_origin==='root_relative_bridge_fragment_start'?'从当前有向片段入口计起；':'从几何路径的任意端点计起，未定义生长方向；')+'绿点为合格直径样本，红线为缺失支持区间。'+(step>1?'显示已抽稀，导出保留全部样本。':''),'ph-note');
   }
@@ -578,7 +552,7 @@ export async function installPhenotyping({apiURL, report, graph, paths, scene, p
   $('#ph_save').onclick=()=>guard(()=>operate('save'));
   $('#ph_reload').onclick=()=>guard(()=>load());
   $('#ph_origin_from_base').onclick=()=>guard(()=>setOriginFromBase(nodeInput('#ph_base_node')));
-  $('#ph_pick').onclick=()=>{pickMode=!pickMode;pickDown=null;$('#ph_pick').textContent=pickMode?'退出选点模式':'在模型上选节点';$('#ph_pick').setAttribute('aria-pressed',String(pickMode));$('#ph_pick_note').textContent=pickMode?'选点模式：左键选择轴节点，右键拖动旋转，滚轮缩放。选中后点击“添加根基”，或在端点类型处标注。':'已退出选点模式，模型恢复原有操作方式。';};
+  $('#ph_pick').onclick=()=>{pickMode=!pickMode;pickDown=null;$('#ph_pick').textContent=pickMode?'退出选点模式':'在模型上选节点';$('#ph_pick').setAttribute('aria-pressed',String(pickMode));$('#ph_pick_note').textContent=pickMode?'选点模式：左键选择轴节点，右键拖动旋转，滚轮缩放。选中后点击“添加根基”，或在端点类型处标注。':'已退出选点模式，模型恢复原有操作方式。';onPickModeChange?.(pickMode);};
   $('#ph_add_base').onclick=()=>guard(()=>{const node=nodeInput('#ph_base_node'),type=$('#ph_base_type').value.trim()||'unknown';return annotationEdit(()=>{
     annotations.root_bases=annotations.root_bases.filter(b=>b.node_id!==node);annotations.root_bases.push({node_id:node,root_type:type});
     annotations.endpoint_types=annotations.endpoint_types.filter(e=>e.node_id!==node);annotations.endpoint_types.push({node_id:node,type:'root_base'});

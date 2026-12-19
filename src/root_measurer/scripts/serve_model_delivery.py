@@ -34,11 +34,13 @@ def pick_entity_path():
     finally:root.destroy()
 
 def serve_native(prefix, options, data):
+    from datetime import datetime
+    from urllib.parse import parse_qs, urlsplit
     from root_model_delivery_exports import file_reference
     from root_model_delivery_validation import validation_for
-    from root_model_delivery_downloads import display_validation,export_download
-    from root_model_delivery_reconstruction import reconstruction_comparison,reconstruction_csv
-    root=next(p for p in prefix.parents if (p/'EXPERIMENT_LOG.md').is_file())
+    from root_model_delivery_downloads import connected_validation_for, display_validation, export_download
+    from root_model_delivery_reconstruction import reconstruction_comparison, reconstruction_csv
+    root=next((p for p in prefix.parents if (p/'EXPERIMENT_LOG.md').is_file()), prefix.parent)
     def bound(ref):
         path=(prefix.parent/ref['path']).resolve()
         if not path.is_relative_to(root):raise ValueError('NATIVE_DELIVERY_FILE_OUTSIDE_EXPERIMENT')
@@ -46,11 +48,27 @@ def serve_native(prefix, options, data):
         if current['sha256']!=ref['sha256'] or current['bytes']!=ref['bytes']:
             raise ValueError('NATIVE_DELIVERY_FILE_CHANGED')
         return path
+    deliv_path=prefix.with_name(prefix.name+'_delivery.json')
+    meas_path=bound(data['measurement'])
+    meta_payload=dict(
+        id=hashlib.sha256(str(deliv_path).encode()).hexdigest()[:16],
+        run_id=prefix.parent.name,
+        updated_at=datetime.fromtimestamp(deliv_path.stat().st_mtime).astimezone().strftime('%Y-%m-%d %H:%M:%S'),
+        workspace=str(root),
+        delivery_path=str(deliv_path),
+        measurement_path=str(meas_path),
+        prefix=str(prefix),
+        mode='readonly_view',
+    )
     routes={
-        '/':(prefix.with_name(prefix.name+'_viewer.html'),'text/html; charset=utf-8'),
-        '/delivery.json':(prefix.with_name(prefix.name+'_delivery.json'),'application/json'),
-        '/measurement.json':(bound(data['measurement']),'application/json'),
+        '/':(P/'src/model_delivery_viewer.html','text/html; charset=utf-8'),
+        '/delivery.json':(deliv_path,'application/json'),
+        '/measurement.json':(meas_path,'application/json'),
+        '/model_delivery_ui.css':(P/'src/model_delivery_ui.css','text/css; charset=utf-8'),
         '/model_delivery_viewer.js':(P/'src/model_delivery_viewer.js','text/javascript; charset=utf-8'),
+        '/model_delivery_interaction.js':(P/'src/model_delivery_interaction.js','text/javascript; charset=utf-8'),
+        '/model_delivery_morphology.js':(P/'src/model_delivery_morphology.js','text/javascript; charset=utf-8'),
+        '/model_delivery_phenotyping.js':(P/'src/model_delivery_phenotyping.js','text/javascript; charset=utf-8'),
         '/graph.json':(bound(data['exports']['graph']),'application/json'),
         '/surface_positions.bin':(bound(data['surface']['buffers']['positions']),'application/octet-stream'),
         '/surface_indices.bin':(bound(data['surface']['buffers']['indices']),'application/octet-stream')}
@@ -58,7 +76,58 @@ def serve_native(prefix, options, data):
         routes['/export/'+name]=(bound(ref),'application/json' if name=='graph' else 'text/csv; charset=utf-8')
     class NativeReadOnly(BaseHTTPRequestHandler):
         def do_GET(self):
-            key=self.path.split('?')[0]
+            parts=urlsplit(self.path)
+            key=parts.path
+            if key=='/meta.json':
+                raw=json.dumps(meta_payload,ensure_ascii=False).encode('utf-8')
+                self.send_response(200);self.send_header('Content-Type','application/json; charset=utf-8')
+                self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store')
+                self.end_headers();self.wfile.write(raw);return
+            if key=='/connected_validation.json':
+                try:raw=json.dumps(connected_validation_for(prefix),ensure_ascii=False).encode('utf-8')
+                except (ValueError,OSError,KeyError):self.send_error(409);return
+                self.send_response(200);self.send_header('Content-Type','application/json; charset=utf-8')
+                self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store')
+                self.end_headers();self.wfile.write(raw);return
+            if key=='/phenotyping.json':
+                try:
+                    from root_measurer.api import phenotype
+                    from root_model_phenotyping import latest_annotation_profile
+                    profile=latest_annotation_profile(meas_path)
+                    params_path=prefix.with_name(prefix.name+'_parameters.json')
+                    defaults={}
+                    if profile is None and params_path.is_file():
+                        declared=json.loads(params_path.read_text(encoding='utf-8')).get('morphology',{}).get('settings',{})
+                        defaults={k:declared[k] for k in ('vertical_axis','down_sign') if k in declared}
+                    raw=json.dumps(phenotype(meas_path,options=defaults,annotation_profile=profile),ensure_ascii=False,allow_nan=False).encode('utf-8')
+                except (ValueError,OSError,KeyError,TypeError):self.send_error(409);return
+                self.send_response(200);self.send_header('Content-Type','application/json; charset=utf-8')
+                self.send_header('Content-Length',str(len(raw)));self.send_header('Cache-Control','no-store')
+                self.end_headers();self.wfile.write(raw);return
+            if key in ['/morphology.json','/export/morphology','/export/morphology_json','/export/depth_profile']:
+                try:
+                    from root_measurer.api import morphology
+                    from root_model_morphology import morphology_csv,settings
+                    query=parse_qs(parts.query)
+                    params_path=prefix.with_name(prefix.name+'_parameters.json')
+                    defaults=json.loads(params_path.read_text(encoding='utf-8')).get('morphology',{}).get('settings',{}) if params_path.is_file() else {}
+                    opts=dict(vertical_axis=query.get('vertical_axis',[defaults.get('vertical_axis','z')])[0],
+                              down_sign=int(query.get('down_sign',[defaults.get('down_sign',-1)])[0]))
+                    settings(opts)
+                    value=morphology(meas_path,**opts)
+                    if key=='/morphology.json':
+                        raw=json.dumps(value,ensure_ascii=False,allow_nan=False).encode('utf-8');mime='application/json; charset=utf-8'
+                    elif key=='/export/morphology_json':
+                        raw=json.dumps(value,ensure_ascii=False,allow_nan=False,indent=2).encode('utf-8');mime='application/json'
+                    else:
+                        raw=morphology_csv(value,profile=(key=='/export/depth_profile'));mime='text/csv; charset=utf-8'
+                except (ValueError,OSError,KeyError):self.send_error(409);return
+                self.send_response(200);self.send_header('Content-Type',mime);self.send_header('Content-Length',str(len(raw)))
+                self.send_header('Cache-Control','no-store')
+                if key.startswith('/export/'):
+                    is_json=key=='/export/morphology_json'
+                    self.send_header('Content-Disposition','attachment; filename="'+key.split('/')[-1]+('_'+opts['vertical_axis']+str(opts['down_sign']))+('.json' if is_json else '.csv')+'"')
+                self.end_headers();self.wfile.write(raw);return
             if key in ['/reconstruction_comparison.json','/export/reconstruction']:
                 try:
                     if key=='/reconstruction_comparison.json':
